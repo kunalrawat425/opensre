@@ -55,3 +55,45 @@ def test_alert_listener_clears_token_when_unconfigured(monkeypatch) -> None:
         assert captured == [None]
 
     assert os.environ.get("OPENSRE_ALERT_LISTENER_TOKEN") == "stale"
+
+
+def test_alert_listener_propagates_body_exception(monkeypatch) -> None:
+    """Body exceptions must propagate unchanged; no RuntimeError masking (issue #3940)."""
+
+    def _fake_serve(**_kwargs: object) -> MagicMock:
+        handle = MagicMock()
+        handle.bound_address = "127.0.0.1:8765"
+        return handle
+
+    monkeypatch.setattr(
+        "gateway.http.web_server.serve_webapp_in_thread",
+        _fake_serve,
+    )
+    cfg = ReplConfig(alert_listener_enabled=True, alert_listener_token=None)
+
+    class _BodyError(Exception):
+        pass
+
+    try:
+        with _alert_listener(cfg, Console(force_terminal=False)):
+            raise _BodyError("real error from REPL body")
+    except _BodyError:
+        pass  # expected — the real exception must propagate
+    except RuntimeError as exc:
+        raise AssertionError(f"Body exception was masked as RuntimeError: {exc}") from exc
+
+
+def test_alert_listener_startup_failure_yields_none(monkeypatch) -> None:
+    """Startup failure yields None and does not raise RuntimeError (issue #3940)."""
+
+    def _fake_serve(**_kwargs: object) -> None:
+        raise OSError("port in use")
+
+    monkeypatch.setattr(
+        "gateway.http.web_server.serve_webapp_in_thread",
+        _fake_serve,
+    )
+    cfg = ReplConfig(alert_listener_enabled=True, alert_listener_token=None)
+
+    with _alert_listener(cfg, Console(force_terminal=False)) as inbox:
+        assert inbox is None

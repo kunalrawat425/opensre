@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -83,25 +83,33 @@ def _alert_listener(
 
     inbox: _alert_inbox.AlertInbox | None = None
     handle: WebAppServerHandle | None = None
+    stack = ExitStack()
     try:
         inbox = _alert_inbox.AlertInbox()
         _alert_inbox.set_current_inbox(inbox)
-        with _alert_listener_token(cfg.alert_listener_token):
-            handle = serve_webapp_in_thread(
-                host=cfg.alert_listener_host,
-                port=cfg.alert_listener_port,
-            )
-            console.print(f"[{DIM}]listening for alerts on http://{handle.bound_address}/alerts[/]")
-            try:
-                yield inbox
-            finally:
-                if handle is not None:
-                    handle.stop()
-                _alert_inbox.set_current_inbox(None)
+        stack.enter_context(_alert_listener_token(cfg.alert_listener_token))
+        handle = serve_webapp_in_thread(
+            host=cfg.alert_listener_host,
+            port=cfg.alert_listener_port,
+        )
+        console.print(f"[{DIM}]listening for alerts on http://{handle.bound_address}/alerts[/]")
     except Exception as exc:
         log.warning("Alert listener could not start: %s — continuing without it.", exc)
         _alert_inbox.set_current_inbox(None)
+        stack.close()
         yield None
+        return
+
+    # Yield outside the startup try/except so body exceptions propagate unchanged.
+    # Only startup failures are caught above; exceptions thrown from the REPL body
+    # are not swallowed here.
+    try:
+        yield inbox
+    finally:
+        assert handle is not None
+        handle.stop()
+        _alert_inbox.set_current_inbox(None)
+        stack.close()
 
 
 def _resolve_runtime_context(
